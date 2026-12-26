@@ -51,7 +51,9 @@ dir-stat/
 │  ├─ tauri.conf.json         위젯 창, CSP, 설치 파일 설정
 │  ├─ capabilities/widget.json  위젯 창 권한
 │  ├─ icons/icon.ico          앱 아이콘
-│  └─ src/main.rs             앱 진입점, 위젯 크기 보정
+│  └─ src/
+│     ├─ main.rs              앱 진입점, 위젯 크기 보정
+│     └─ git.rs               Git 실행, 저장소 상태 판정, 테스트
 └─ ui/
    └─ widget.html             위젯 화면 (현재 빨간 점 고정 시제품)
 ```

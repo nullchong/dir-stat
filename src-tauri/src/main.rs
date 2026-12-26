@@ -1,5 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[allow(dead_code)] // M2에서 화면과 연결
+mod git;
+
 use tauri::{LogicalSize, Manager};
 
 fn main() {
