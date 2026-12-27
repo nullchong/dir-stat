@@ -43,6 +43,7 @@ $msg = "✨ 제목`n`n- 항목1`n- 항목2"; git commit -m $msg
 ```
 dir-stat/
 ├─ CLAUDE.md                  프로젝트 작업 규칙
+├─ README.md                  앱 소개, 사용법, 실행 방법
 ├─ .gitignore                 빌드 결과물 제외
 ├─ docs/
 │  └─ PRD.md                  제품 요구사항, 마일스톤, 변경 이력
