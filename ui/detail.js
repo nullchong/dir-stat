@@ -79,14 +79,27 @@ function row(repo) {
       await invoke('remove_repo', { path: repo.path });
       rows.delete(repo.path);
     }));
-    node.append(el('summary'), el('div', 'more'), remove);
+    const check = el('button', 'check');
+    check.type = 'button';
+    check.setAttribute('aria-label', `${repoName(repo.path)} 새로고침`);
+    check.addEventListener('click', (e) => {
+      e.preventDefault(); // 행이 펼쳐지거나 접히지 않게 한다
+      invoke('refresh_repo', { path: repo.path });
+    });
+    const head = el('summary');
+    head.append(el('span', 'info'), check);
+    node.append(head, el('div', 'more'), remove);
     rows.set(repo.path, node);
   }
   const [summary, body] = node.children;
+  const [info, check] = summary.children;
+  // disabled로 바꾸면 키보드 초점을 잃으므로 표시만 바꾼다. 중복 요청은 Rust에서 무시한다.
+  check.textContent = repo.checking ? '확인 중' : '새로고침';
+  check.setAttribute('aria-disabled', repo.checking);
   const status = repo.result?.status;
   const box = el('span', 'badges');
   box.append(...badges(repo));
-  summary.replaceChildren(
+  info.replaceChildren(
     el('span', `dot ${level(repo)}`),
     el('span', 'name', repoName(repo.path)),
     el('span', 'branch', status ? (status.head ?? (status.failures.length ? '' : 'detached HEAD')) : ''),
@@ -101,8 +114,9 @@ function render(state) {
   const repos = state.repos.toSorted((a, b) => ORDER.indexOf(level(a)) - ORDER.indexOf(level(b)));
   const count = (name) => repos.filter((r) => level(r) === name).length;
 
-  const last = Math.max(0, ...repos.map((r) => r.result?.at ?? 0));
-  $('checked').textContent = state.running ? '확인 중' : last ? `${time(last)} 확인` : '';
+  // 일부만 새로고침했을 때 전체가 방금 확인된 것처럼 보이지 않도록 가장 오래된 시각을 쓴다.
+  const checked = repos.filter((r) => r.result).map((r) => r.result.at);
+  $('checked').textContent = state.running ? '확인 중' : checked.length ? `${time(Math.min(...checked))} 확인` : '';
 
   const notice = state.gitMissing
     ? 'Git을 찾을 수 없음. Git for Windows 설치 후 앱을 다시 실행해야 함'

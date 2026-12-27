@@ -4,11 +4,11 @@ mod config;
 mod discover;
 mod git;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::panic::catch_unwind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -39,6 +39,8 @@ struct State {
 #[derive(Serialize)]
 struct Repo {
     path: String,
+    /// 이 저장소만 따로 새로고침하는 중
+    checking: bool,
     /// 아직 검사하지 않았으면 None
     result: Option<Checked>,
 }
@@ -96,9 +98,9 @@ impl State {
         let mut old = std::mem::take(&mut self.repos);
         self.repos = repositories
             .into_iter()
-            .map(|r| Repo {
-                result: old.iter_mut().find(|o| o.path == r.path).and_then(|o| o.result.take()),
-                path: r.path,
+            .map(|r| match old.iter().position(|o| o.path == r.path) {
+                Some(index) => old.swap_remove(index),
+                None => Repo { path: r.path, checking: false, result: None },
             })
             .collect();
     }
@@ -117,6 +119,20 @@ fn get_state(state: tauri::State<Shared>) -> serde_json::Value {
 #[tauri::command]
 fn refresh(app: AppHandle) {
     request_scan(&app, true);
+}
+
+/// 저장소 하나만 검사한다. 전체 검사와는 따로 진행된다.
+#[tauri::command]
+fn refresh_repo(app: AppHandle, path: String) {
+    match app.state::<Shared>().lock().unwrap().repos.iter_mut().find(|r| r.path == path) {
+        Some(repo) if !repo.checking => repo.checking = true,
+        _ => return,
+    }
+    notify(&app);
+    thread::spawn(move || {
+        let status = inspect(&path);
+        store(&app, &path, status, true);
+    });
 }
 
 #[tauri::command]
@@ -298,23 +314,43 @@ fn scan(app: &AppHandle) {
     };
     notify(app);
 
-    inspect_all(&paths, |index, status| {
-        // 검사 중에 목록이 바뀔 수 있으므로 순번이 아니라 경로로 찾는다.
-        if let Some(repo) =
-            shared.lock().unwrap().repos.iter_mut().find(|r| r.path == paths[index])
-        {
-            repo.result = Some(Checked {
-                at: SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_or(0, |d| d.as_millis() as u64),
-                level: status.level(),
-                unpushed: status.unpushed(),
-                behind: status.behind(),
-                status,
-            });
+    inspect_all(&paths, |index, status| store(app, &paths[index], status, false));
+}
+
+/// `single`은 refresh_repo의 결과인지 여부
+fn store(app: &AppHandle, path: &str, status: git::RepoStatus, single: bool) {
+    // 검사 중에 목록이 바뀔 수 있으므로 순번이 아니라 경로로 찾는다.
+    if let Some(repo) =
+        app.state::<Shared>().lock().unwrap().repos.iter_mut().find(|r| r.path == path)
+    {
+        if single {
+            repo.checking = false;
         }
-        notify(app);
-    });
+        repo.result = Some(Checked {
+            at: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64),
+            level: status.level(),
+            unpushed: status.unpushed(),
+            behind: status.behind(),
+            status,
+        });
+    }
+    notify(app);
+}
+
+/// 같은 저장소를 동시에 검사하면 fetch끼리 잠금이 충돌하므로, 앞선 검사가 끝난 뒤 검사한다.
+fn inspect(path: &str) -> git::RepoStatus {
+    static LOCKS: Mutex<Option<HashMap<String, Arc<Mutex<()>>>>> = Mutex::new(None);
+    let lock = LOCKS
+        .lock()
+        .unwrap()
+        .get_or_insert_default()
+        .entry(path.to_string())
+        .or_default()
+        .clone();
+    let _guard = lock.lock().unwrap();
+    // 저장소 하나의 문제로 전체 검사가 멈추지 않게 한다.
+    catch_unwind(|| git::inspect(Path::new(path)))
+        .unwrap_or_else(|_| git::RepoStatus::failed("internal error"))
 }
 
 /// 최대 WORKERS개씩 검사하고, 끝나는 순서대로 `done`을 부른다.
@@ -327,10 +363,7 @@ fn inspect_all(paths: &[String], done: impl Fn(usize, git::RepoStatus) + Sync) {
                     let index = next.fetch_add(1, Ordering::Relaxed);
                     paths.get(index).map(|path| (index, path))
                 } {
-                    // 저장소 하나의 문제로 전체 검사가 멈추지 않게 한다.
-                    let status = catch_unwind(|| git::inspect(Path::new(path)))
-                        .unwrap_or_else(|_| git::RepoStatus::failed("internal error"));
-                    done(index, status);
+                    done(index, inspect(path));
                 }
             });
         }
@@ -353,6 +386,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             get_state,
             refresh,
+            refresh_repo,
             open_detail,
             widget_menu,
             save_position,
@@ -419,6 +453,7 @@ mod tests {
                 .iter()
                 .map(|level| Repo {
                     path: String::new(),
+                    checking: false,
                     result: level.map(|level| Checked {
                         at: 0,
                         level,

@@ -29,6 +29,9 @@ summary { display: flex; align-items: center; gap: 10px; padding: 9px 16px; curs
 summary:hover { background: var(--hover); }
 summary:focus-visible { outline-offset: -2px; }
 .dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--line); }
+.info { display: contents; }
+.check { flex: none; padding: 1px 8px; font-size: 12px; }
+.check[aria-disabled="true"] { opacity: .5; cursor: default; }
 .name { font-weight: 600; }
 .name, .branch { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .branch { color: var(--muted); }
