@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <title>Git 작업 상태</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="detail.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>Git 작업 상태</h1>
+    <span id="checked" role="status"></span>
+    <button id="refresh" type="button">새로고침</button>
+  </header>
+  <p id="notice" role="alert" hidden></p>
+  <ul id="summary" aria-label="요약"></ul>
+  <main id="repos"></main>
+  <p id="empty" hidden>등록된 저장소가 없음</p>
+</body>
+</html>

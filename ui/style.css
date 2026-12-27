@@ -1,0 +1,42 @@
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#ffffff, #1f2328);
+  --line: light-dark(#d8dee4, #3d444d);
+  --hover: light-dark(#f3f5f7, #2a3038);
+  --text: light-dark(#1f2328, #e6edf3);
+  --muted: light-dark(#59636e, #a3adb8);
+  --action: #b3261e;
+  --pull: #0b57d0;
+  --failed: #5f6368;
+  --clean: #146c2e;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 "Segoe UI", "Malgun Gothic", sans-serif; }
+header { position: sticky; top: 0; display: flex; align-items: center; gap: 12px; padding: 12px 16px; background: var(--bg); border-bottom: 1px solid var(--line); }
+h1 { margin: 0 auto 0 0; font-size: 16px; }
+#checked, .time { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+button { font: inherit; padding: 4px 12px; color: inherit; background: var(--hover); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
+button:hover { border-color: var(--muted); }
+:focus-visible { outline: 2px solid var(--pull); outline-offset: 2px; }
+#notice { margin: 12px 16px 0; padding: 8px 12px; border: 1px solid var(--action); border-radius: 6px; overflow-wrap: anywhere; }
+#summary { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 0; padding: 10px 16px; list-style: none; border-bottom: 1px solid var(--line); }
+#empty { padding: 32px 16px; text-align: center; color: var(--muted); }
+
+details { border-bottom: 1px solid var(--line); }
+summary { display: flex; align-items: center; gap: 10px; padding: 9px 16px; cursor: pointer; list-style: none; }
+summary:hover { background: var(--hover); }
+summary:focus-visible { outline-offset: -2px; }
+.dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--line); }
+.name { font-weight: 600; }
+.name, .branch { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.branch { color: var(--muted); }
+.badges { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; margin-left: auto; }
+.badge { padding: 1px 8px; border-radius: 10px; color: #fff; background: var(--failed); font-size: 12px; white-space: nowrap; }
+.action { background: var(--action); }
+.pull { background: var(--pull); }
+.failed { background: var(--failed); }
+.clean { background: var(--clean); }
+.more { padding: 0 16px 12px 36px; }
+.more p { margin: 4px 0; overflow-wrap: anywhere; }
+.more pre { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 Consolas, monospace; color: var(--muted); }

@@ -19,6 +19,7 @@
 - 형식: `gitmoji 한글 제목` (예: `💄 스타일 수정`, `✨ 새로운 기능`)
 - Conventional Commits 타입 접두어(`feat:`, `style:` 등) 붙이지 말 것. `💄 style: 스타일 수정` ❌
 - 변경 성격에 맞는 gitmoji 사용
+- `Co-Authored-By:` 행과 `Claude-Session:` 행은 커밋 메시지에 포함하지 말 것
 - PowerShell here-string(`@'...'@`) 사용 금지. 변수에 담아 사용:
 
 ```powershell
@@ -48,12 +49,15 @@ dir-stat/
 ├─ src-tauri/                 Tauri v2 앱 (Rust)
 │  ├─ Cargo.toml, Cargo.lock  의존성 정의와 고정 버전
 │  ├─ build.rs                Tauri 빌드 스크립트
-│  ├─ tauri.conf.json         위젯 창, CSP, 설치 파일 설정
-│  ├─ capabilities/widget.json  위젯 창 권한
+│  ├─ tauri.conf.json         위젯 창과 상세 창, CSP, 설치 파일 설정
+│  ├─ capabilities/           창별 권한 (widget.json, detail.json)
 │  ├─ icons/icon.ico          앱 아이콘
 │  └─ src/
-│     ├─ main.rs              앱 진입점, 위젯 크기 보정
-│     └─ git.rs               Git 실행, 저장소 상태 판정, 테스트
+│     ├─ main.rs              앱 진입점, 동시 검사와 재검사 예약
+│     ├─ git.rs               Git 실행, 저장소 상태 판정, 테스트
+│     └─ config.rs            설정 JSON 읽기
 └─ ui/
-   └─ widget.html             위젯 화면 (현재 빨간 점 고정 시제품)
+   ├─ widget.html             위젯 화면 (현재 빨간 점 고정 시제품)
+   ├─ detail.html, detail.js  상세 창
+   └─ style.css               상세 창 스타일
 ```

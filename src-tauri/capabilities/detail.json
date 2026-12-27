@@ -1,0 +1,9 @@
+{
+  "identifier": "detail",
+  "windows": [
+    "detail"
+  ],
+  "permissions": [
+    "core:default"
+  ]
+}

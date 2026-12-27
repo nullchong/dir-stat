@@ -10,6 +10,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use serde::Serialize;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject,
@@ -18,7 +19,19 @@ use windows_sys::Win32::System::JobObjects::{
 const TIMEOUT: Duration = Duration::from_secs(30);
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-#[derive(Debug, Clone, PartialEq)]
+/// 저장소의 대표 상태. 위젯 점과 상세 창 정렬에 쓴다.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Level {
+    /// 미커밋 또는 미푸시
+    Action,
+    Failed,
+    Pull,
+    Clean,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", content = "message", rename_all = "camelCase")]
 pub enum Failure {
     FolderMissing,
     NotRepository,
@@ -28,19 +41,22 @@ pub enum Failure {
     Git(String),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct BranchStatus {
     pub name: String,
     pub unpushed: u32,
     pub behind: u32,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RepoStatus {
     /// 현재 브랜치. detached HEAD이면 None
     pub head: Option<String>,
     pub uncommitted: u32,
     pub branches: Vec<BranchStatus>,
+    /// 브랜치 전체의 미푸시 커밋 수. 여러 브랜치가 공유하는 커밋은 한 번만 센다.
+    pub branches_unpushed: u32,
     /// detached HEAD에만 있는 커밋 수
     pub detached_unpushed: u32,
     pub no_remote: bool,
@@ -51,20 +67,36 @@ pub struct RepoStatus {
 
 impl RepoStatus {
     pub fn unpushed(&self) -> u32 {
-        self.detached_unpushed + self.branches.iter().map(|b| b.unpushed).sum::<u32>()
+        self.detached_unpushed + self.branches_unpushed
     }
 
     pub fn behind(&self) -> u32 {
         self.branches.iter().map(|b| b.behind).sum()
     }
 
-    /// "모두 푸시됨". 실패가 하나라도 있으면 false
-    pub fn is_clean(&self) -> bool {
-        self.failures.is_empty()
-            && self.uncommitted == 0
-            && self.unpushed() == 0
-            && self.behind() == 0
+    /// 실패가 하나라도 있으면 Clean이 될 수 없다.
+    pub fn level(&self) -> Level {
+        if self.uncommitted > 0 || self.unpushed() > 0 {
+            Level::Action
+        } else if !self.failures.is_empty() {
+            Level::Failed
+        } else if self.behind() > 0 {
+            Level::Pull
+        } else {
+            Level::Clean
+        }
     }
+
+    pub fn failed(message: &str) -> Self {
+        RepoStatus { failures: vec![Failure::Git(message.into())], ..Default::default() }
+    }
+}
+
+/// Git을 실행할 수 있는지 확인한다.
+pub fn available() -> bool {
+    let mut cmd = command(Path::new("."));
+    cmd.arg("--version");
+    !matches!(run(cmd, TIMEOUT), Err(Failure::GitMissing))
 }
 
 pub fn inspect(repo: &Path) -> RepoStatus {
@@ -145,8 +177,9 @@ fn read_branches(repo: &Path, timeout: Duration, status: &mut RepoStatus) -> Res
     let format = "--format=%(refname)%09%(upstream)%09%(upstream:track,nobracket)";
     let out = git(repo, &["for-each-ref", format, "refs/heads"], timeout)?;
     // 대부분의 저장소는 미푸시가 없으므로, 한 번에 확인해 브랜치별 호출을 줄인다.
-    let any_unpushed = !out.is_empty()
-        && count(repo, &["--branches", "--not", "--remotes"], timeout)? > 0;
+    if !out.is_empty() {
+        status.branches_unpushed = count(repo, &["--branches", "--not", "--remotes"], timeout)?;
+    }
     for line in out.lines() {
         let mut fields = line.split('\t');
         let (Some(refname), Some(upstream), Some(track)) =
@@ -154,7 +187,7 @@ fn read_branches(repo: &Path, timeout: Duration, status: &mut RepoStatus) -> Res
         else {
             return Err(Failure::Git(format!("git for-each-ref: {line}")));
         };
-        let unpushed = if any_unpushed {
+        let unpushed = if status.branches_unpushed > 0 {
             count(repo, &[refname, "--not", "--remotes"], timeout)?
         } else {
             0
@@ -341,6 +374,13 @@ impl Drop for Job {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl RepoStatus {
+        fn is_clean(&self) -> bool {
+            self.level() == Level::Clean
+        }
+    }
+
     use std::fs;
     use std::io::Write;
     use std::net::{TcpListener, TcpStream};
@@ -509,7 +549,9 @@ mod tests {
         f.git(&["switch", "-qc", "base"]);
         f.commit("b.txt");
         f.git(&["branch", "-q", "--track", "child", "base"]);
-        assert_eq!(unpushed(&f.ok(), "child"), 1);
+        let s = f.ok();
+        assert_eq!((unpushed(&s, "base"), unpushed(&s, "child")), (1, 1));
+        assert_eq!(s.unpushed(), 1); // 같은 커밋은 한 번만 센다
     }
 
     #[test]
@@ -601,7 +643,7 @@ mod tests {
         fs::rename(f.root.join("remote.git"), f.root.join("moved.git")).unwrap();
         let s = f.inspect();
         assert!(matches!(s.failures[..], [Failure::Git(_)]), "{s:?}");
-        assert!(!s.is_clean());
+        assert_eq!(s.level(), Level::Failed);
         f.commit("b.txt");
         assert_eq!(f.inspect().unpushed(), 1);
     }
