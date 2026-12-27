@@ -28,6 +28,9 @@ struct State {
     /// 진행 중인 검사가 끝나면 한 번 더 검사한다.
     #[serde(skip)]
     again: bool,
+    /// 현재 전체 검사의 번호. 취소하면 바뀌어 이전 검사가 멈춘다.
+    #[serde(skip)]
+    scan_id: u64,
     /// 첫 검사가 끝났는지 여부
     #[serde(skip)]
     scanned: bool,
@@ -56,18 +59,33 @@ struct Checked {
 }
 
 impl State {
-    /// 새 검사를 시작해야 하면 true
-    fn request(&mut self, force: bool) -> bool {
+    /// 새 검사를 시작해야 하면 검사 번호
+    fn request(&mut self, force: bool) -> Option<u64> {
         if self.running {
             self.again |= force;
-            return false;
+            return None;
         }
         self.running = true;
+        self.scan_id += 1;
+        Some(self.scan_id)
+    }
+
+    /// 진행 중인 전체 검사가 있어 취소했으면 true
+    fn cancel(&mut self) -> bool {
+        if !self.running {
+            return false;
+        }
+        self.running = false;
+        self.again = false;
+        self.scan_id += 1;
         true
     }
 
     /// 한 번 더 검사해야 하면 true
-    fn finish(&mut self) -> bool {
+    fn finish(&mut self, id: u64) -> bool {
+        if id != self.scan_id {
+            return false; // 취소됐으므로 그 뒤에 시작한 검사의 상태를 건드리지 않는다
+        }
         self.scanned = true;
         self.running = std::mem::take(&mut self.again);
         self.running
@@ -135,9 +153,15 @@ fn refresh_repo(app: AppHandle, path: String) {
     });
 }
 
+/// 전체 검사 중이면 취소하고, 아니면 상세 창을 연다.
 #[tauri::command]
-fn open_detail(app: AppHandle) {
-    show_detail(&app);
+fn widget_click(app: AppHandle) {
+    let cancelled = app.state::<Shared>().lock().unwrap().cancel();
+    if cancelled {
+        notify(&app);
+    } else {
+        show_detail(&app);
+    }
 }
 
 /// async인 이유: 메뉴가 닫힐 때까지 기다리므로 WebView의 IPC 처리 안에서 열지 않는다.
@@ -283,13 +307,11 @@ fn edit_config(app: &AppHandle, edit: impl FnOnce(&mut config::Config)) -> Resul
 
 /// `force`는 사용자가 직접 요청한 검사. 진행 중이면 끝난 뒤 한 번 더 검사한다.
 fn request_scan(app: &AppHandle, force: bool) {
-    if !app.state::<Shared>().lock().unwrap().request(force) {
-        return;
-    }
+    let Some(id) = app.state::<Shared>().lock().unwrap().request(force) else { return };
     let app = app.clone();
     thread::spawn(move || loop {
-        scan(&app);
-        let again = app.state::<Shared>().lock().unwrap().finish();
+        scan(&app, id);
+        let again = app.state::<Shared>().lock().unwrap().finish(id);
         notify(&app);
         if !again {
             break;
@@ -297,7 +319,7 @@ fn request_scan(app: &AppHandle, force: bool) {
     });
 }
 
-fn scan(app: &AppHandle) {
+fn scan(app: &AppHandle, id: u64) {
     let shared = app.state::<Shared>();
     let git_missing = !git::available();
     let paths: Vec<String> = {
@@ -314,7 +336,10 @@ fn scan(app: &AppHandle) {
     };
     notify(app);
 
-    inspect_all(&paths, |index, status| store(app, &paths[index], status, false));
+    // git fetch를 강제로 끊으면 잠금 파일이 남을 수 있다. 취소해도 시작한 저장소는 끝까지 검사하고
+    // 그 결과를 반영하며, 남은 저장소만 건너뛴다.
+    let cancelled = || shared.lock().unwrap().scan_id != id;
+    inspect_all(&paths, cancelled, |index, status| store(app, &paths[index], status, false));
 }
 
 /// `single`은 refresh_repo의 결과인지 여부
@@ -354,7 +379,11 @@ fn inspect(path: &str) -> git::RepoStatus {
 }
 
 /// 최대 WORKERS개씩 검사하고, 끝나는 순서대로 `done`을 부른다.
-fn inspect_all(paths: &[String], done: impl Fn(usize, git::RepoStatus) + Sync) {
+fn inspect_all(
+    paths: &[String],
+    cancelled: impl Fn() -> bool + Sync,
+    done: impl Fn(usize, git::RepoStatus) + Sync,
+) {
     let next = AtomicUsize::new(0);
     thread::scope(|s| {
         for _ in 0..WORKERS.min(paths.len()) {
@@ -363,6 +392,9 @@ fn inspect_all(paths: &[String], done: impl Fn(usize, git::RepoStatus) + Sync) {
                     let index = next.fetch_add(1, Ordering::Relaxed);
                     paths.get(index).map(|path| (index, path))
                 } {
+                    if cancelled() {
+                        break;
+                    }
                     done(index, inspect(path));
                 }
             });
@@ -387,7 +419,7 @@ fn main() {
             get_state,
             refresh,
             refresh_repo,
-            open_detail,
+            widget_click,
             widget_menu,
             save_position,
             pick_folder,
@@ -432,16 +464,44 @@ mod tests {
     #[test]
     fn manual_request_during_scan_runs_exactly_once_more() {
         let mut state = State::default();
-        assert!(state.request(false));
-        assert!(!state.request(false)); // 주기 검사는 무시
-        assert!(!state.finish());
+        let id = state.request(false).unwrap();
+        assert!(state.request(false).is_none()); // 주기 검사는 무시
+        assert!(!state.finish(id));
 
-        assert!(state.request(true));
-        assert!(!state.request(true));
-        assert!(!state.request(true));
-        assert!(state.finish()); // 한 번 더
-        assert!(!state.finish());
-        assert!(state.request(false)); // 다시 시작 가능
+        let id = state.request(true).unwrap();
+        assert!(state.request(true).is_none());
+        assert!(state.request(true).is_none());
+        assert!(state.finish(id)); // 한 번 더
+        assert!(!state.finish(id));
+        assert!(state.request(false).is_some()); // 다시 시작 가능
+    }
+
+    #[test]
+    fn cancelled_scan_does_not_affect_next_one() {
+        let mut state = State::default();
+        assert!(!state.cancel()); // 검사 중이 아니면 취소할 것이 없다
+        let old = state.request(true).unwrap();
+        state.request(true); // 예약된 재검사도 함께 취소된다
+        assert!(state.cancel());
+        assert!(!state.running && !state.again);
+        assert_eq!(state.dot(), git::Level::Failed); // 첫 검사가 취소되면 초록이 아니다
+
+        let new = state.request(true).unwrap();
+        assert!(!state.finish(old));
+        assert!(state.running);
+        assert!(!state.finish(new));
+        assert!(!state.running);
+    }
+
+    #[test]
+    fn cancel_skips_remaining_repos() {
+        let paths: Vec<String> = (0..20).map(|i| format!("C:\\없는 폴더\\{i}")).collect();
+        let count = AtomicUsize::new(0);
+        inspect_all(&paths, || count.load(Ordering::SeqCst) > 0, |_, _| {
+            count.fetch_add(1, Ordering::SeqCst);
+        });
+        let count = count.into_inner();
+        assert!((1..=WORKERS).contains(&count), "{count}");
     }
 
     #[test]
@@ -499,7 +559,7 @@ mod tests {
     fn every_repo_gets_a_result_even_if_some_fail() {
         let paths: Vec<String> = (0..10).map(|i| format!("C:\\없는 폴더\\{i}")).collect();
         let seen = Mutex::new(vec![0; paths.len()]);
-        inspect_all(&paths, |index, status| {
+        inspect_all(&paths, || false, |index, status| {
             assert_eq!(status.level(), git::Level::Failed);
             seen.lock().unwrap()[index] += 1;
         });

@@ -31,9 +31,9 @@ function unpushedText({ unpushed, status }) {
   return `미푸시 ${unpushed}: ${names[0]}${names.length > 1 ? ` 외 ${names.length - 1}` : ''}`;
 }
 
-function badges(repo) {
+function badges(repo, running) {
   const r = repo.result;
-  if (!r) return [el('span', 'badge', '확인 중')];
+  if (!r) return [el('span', 'badge', running || repo.checking ? '확인 중' : '확인 안 됨')];
   const list = [];
   if (r.status.uncommitted > 0) list.push(el('span', 'badge action', `미커밋 ${r.status.uncommitted}`));
   if (r.unpushed > 0) list.push(el('span', 'badge action', unpushedText(r)));
@@ -66,7 +66,7 @@ function more(repo) {
 // 다시 그려도 펼침 상태와 키보드 초점이 유지되도록 행을 재사용한다.
 const rows = new Map();
 
-function row(repo) {
+function row(repo, running) {
   let node = rows.get(repo.path);
   if (!node) {
     node = el('details');
@@ -97,7 +97,7 @@ function row(repo) {
   check.setAttribute('aria-disabled', repo.checking);
   const status = repo.result?.status;
   const box = el('span', 'badges');
-  box.append(...badges(repo));
+  box.append(...badges(repo, running));
   const dot = el('span', `dot ${level(repo)}`);
   // 이상 없는 행은 배지가 없으므로 점에 설명을 붙인다.
   if (level(repo) === 'clean' && !status.empty) {
@@ -139,7 +139,7 @@ function render(state) {
   );
   $('empty').hidden = state.running || repos.length > 0 || Boolean(notice);
 
-  const nodes = repos.map(row);
+  const nodes = repos.map((repo) => row(repo, state.running));
   const current = [...$('repos').children];
   if (nodes.length !== current.length || nodes.some((n, i) => n !== current[i])) {
     const focused = document.activeElement;

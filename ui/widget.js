@@ -18,7 +18,7 @@ async function update() {
   const { dot, running } = await invoke('get_state');
   if (id !== latest) return;
   widget.className = `${dot}${running ? ' running' : ''}`;
-  widget.title = LABELS[dot] + (running ? ' (확인 중)' : '');
+  widget.title = LABELS[dot] + (running ? ' (확인 중, 누르면 취소)' : '');
   widget.setAttribute('aria-label', `Git 작업 상태: ${widget.title}`);
 }
 
@@ -38,7 +38,8 @@ widget.addEventListener('pointermove', (e) => {
 });
 widget.addEventListener('click', (e) => {
   if (dragged && e.detail > 0) return; // detail이 0이면 키보드 입력
-  invoke('open_detail');
+  if (e.detail > 1) return; // 더블클릭이 방금 시작한 검사를 취소하지 않게 한다
+  invoke('widget_click');
 });
 document.addEventListener('contextmenu', (e) => {
   e.preventDefault();
