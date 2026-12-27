@@ -39,9 +39,7 @@ function badges(repo) {
   if (r.unpushed > 0) list.push(el('span', 'badge action', unpushedText(r)));
   if (r.behind > 0) list.push(el('span', 'badge pull', `Pull 필요 ${r.behind}`));
   if (r.status.failures.length > 0) list.push(el('span', 'badge failed', '확인 실패'));
-  if (r.level === 'clean') {
-    list.push(r.status.empty ? el('span', 'badge', '빈 저장소') : el('span', 'badge clean', '모두 푸시됨'));
-  }
+  if (r.level === 'clean' && r.status.empty) list.push(el('span', 'badge', '빈 저장소'));
   return list;
 }
 
@@ -99,8 +97,15 @@ function row(repo) {
   const status = repo.result?.status;
   const box = el('span', 'badges');
   box.append(...badges(repo));
+  const dot = el('span', `dot ${level(repo)}`);
+  // 이상 없는 행은 배지가 없으므로 점에 설명을 붙인다.
+  if (level(repo) === 'clean' && !status.empty) {
+    dot.title = '모두 푸시됨';
+    dot.setAttribute('role', 'img');
+    dot.setAttribute('aria-label', dot.title);
+  }
   info.replaceChildren(
-    el('span', `dot ${level(repo)}`),
+    dot,
     el('span', 'name', repoName(repo.path)),
     el('span', 'branch', status ? (status.head ?? (status.failures.length ? '' : 'detached HEAD')) : ''),
     box,
