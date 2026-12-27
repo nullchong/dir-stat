@@ -1,8 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod config;
+mod discover;
 mod git;
 
+use std::collections::HashSet;
 use std::panic::catch_unwind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -61,6 +63,18 @@ impl State {
         self.running = std::mem::take(&mut self.again);
         self.running
     }
+
+    /// 목록을 설정에 맞춘다. 새 결과가 나올 때까지 직전 결과를 유지한다.
+    fn set_repos(&mut self, repositories: Vec<config::Repository>) {
+        let mut old = std::mem::take(&mut self.repos);
+        self.repos = repositories
+            .into_iter()
+            .map(|r| Repo {
+                result: old.iter_mut().find(|o| o.path == r.path).and_then(|o| o.result.take()),
+                path: r.path,
+            })
+            .collect();
+    }
 }
 
 type Shared = Mutex<State>;
@@ -73,6 +87,76 @@ fn get_state(state: tauri::State<Shared>) -> serde_json::Value {
 #[tauri::command]
 fn refresh(app: AppHandle) {
     request_scan(&app, true);
+}
+
+#[derive(Serialize)]
+struct Candidate {
+    path: String,
+    registered: bool,
+}
+
+/// 취소하면 None
+#[tauri::command(async)]
+fn pick_folder(window: tauri::WebviewWindow) -> Option<PathBuf> {
+    rfd::FileDialog::new().set_parent(&window).pick_folder()
+}
+
+#[tauri::command(async)]
+fn find_repos(app: AppHandle, folder: PathBuf) -> Result<Vec<Candidate>, String> {
+    let known = known_keys(&app)?;
+    let found = discover::find(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    Ok(found
+        .into_iter()
+        .map(|path| Candidate {
+            registered: known.contains(&discover::key(&path)),
+            path: path.to_string_lossy().into_owned(),
+        })
+        .collect())
+}
+
+#[tauri::command(async)]
+fn add_repos(app: AppHandle, mut paths: Vec<String>) -> Result<(), String> {
+    // 느린 드라이브에서 화면이 멈추지 않도록 경로 비교는 잠금 밖에서 한다.
+    let mut known = known_keys(&app)?;
+    paths.retain(|path| known.insert(discover::key(Path::new(path))));
+    edit_repos(&app, |repos| {
+        for path in paths {
+            if !repos.iter().any(|r| r.path == path) {
+                repos.push(config::Repository { path, rest: Default::default() });
+            }
+        }
+    })?;
+    request_scan(&app, true);
+    Ok(())
+}
+
+/// 목록에서만 제거한다. 실제 폴더는 건드리지 않는다.
+#[tauri::command(async)]
+fn remove_repo(app: AppHandle, path: String) -> Result<(), String> {
+    edit_repos(&app, |repos| repos.retain(|r| r.path != path))
+}
+
+fn known_keys(app: &AppHandle) -> Result<HashSet<PathBuf>, String> {
+    let config = config::load(&config_file(app)?)?;
+    Ok(config.repositories.iter().map(|r| discover::key(Path::new(&r.path))).collect())
+}
+
+/// 상태 잠금을 잡은 채 읽고 저장하므로 동시 수정이나 검사 시작과 섞이지 않는다.
+fn edit_repos(
+    app: &AppHandle,
+    edit: impl FnOnce(&mut Vec<config::Repository>),
+) -> Result<(), String> {
+    let file = config_file(app)?;
+    {
+        let shared = app.state::<Shared>();
+        let mut state = shared.lock().unwrap();
+        let mut config = config::load(&file)?;
+        edit(&mut config.repositories);
+        config::save(&file, &config)?;
+        state.set_repos(config.repositories);
+    }
+    notify(app);
+    Ok(())
 }
 
 /// `force`는 사용자가 직접 요청한 검사. 진행 중이면 끝난 뒤 한 번 더 검사한다.
@@ -93,37 +177,36 @@ fn request_scan(app: &AppHandle, force: bool) {
 
 fn scan(app: &AppHandle) {
     let shared = app.state::<Shared>();
-    let loaded = config_file(app).and_then(|file| config::load(&file));
     let git_missing = !git::available();
     let paths: Vec<String> = {
         let mut state = shared.lock().unwrap();
+        let loaded = config_file(app).and_then(|file| config::load(&file));
         let (repositories, error) = match loaded {
             Ok(config) => (config.repositories, None),
             Err(e) => (Vec::new(), Some(e)),
         };
         state.config_error = error;
         state.git_missing = git_missing;
-        // 새 결과가 나올 때까지 직전 결과를 유지한다.
-        let mut old = std::mem::take(&mut state.repos);
-        state.repos = repositories
-            .into_iter()
-            .map(|r| Repo {
-                result: old.iter_mut().find(|o| o.path == r.path).and_then(|o| o.result.take()),
-                path: r.path,
-            })
-            .collect();
+        state.set_repos(repositories);
         state.repos.iter().map(|r| r.path.clone()).collect()
     };
     notify(app);
 
     inspect_all(&paths, |index, status| {
-        shared.lock().unwrap().repos[index].result = Some(Checked {
-            at: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64),
-            level: status.level(),
-            unpushed: status.unpushed(),
-            behind: status.behind(),
-            status,
-        });
+        // 검사 중에 목록이 바뀔 수 있으므로 순번이 아니라 경로로 찾는다.
+        if let Some(repo) =
+            shared.lock().unwrap().repos.iter_mut().find(|r| r.path == paths[index])
+        {
+            repo.result = Some(Checked {
+                at: SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis() as u64),
+                level: status.level(),
+                unpushed: status.unpushed(),
+                behind: status.behind(),
+                status,
+            });
+        }
         notify(app);
     });
 }
@@ -159,7 +242,14 @@ fn config_file(app: &AppHandle) -> Result<PathBuf, String> {
 fn main() {
     tauri::Builder::default()
         .manage(Shared::default())
-        .invoke_handler(tauri::generate_handler![get_state, refresh])
+        .invoke_handler(tauri::generate_handler![
+            get_state,
+            refresh,
+            pick_folder,
+            find_repos,
+            add_repos,
+            remove_repo
+        ])
         .setup(|app| {
             // Windows widens small windows to its default minimum on creation, so set the size again.
             let widget = app.get_webview_window("widget").expect("widget window");

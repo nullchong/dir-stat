@@ -72,7 +72,14 @@ function row(repo) {
   let node = rows.get(repo.path);
   if (!node) {
     node = el('details');
-    node.append(el('summary'), el('div', 'more'));
+    const remove = el('button', 'remove', '등록 해제');
+    remove.type = 'button';
+    remove.title = '목록에서만 제거하며 실제 폴더는 그대로 둠';
+    remove.addEventListener('click', () => attempt(async () => {
+      await invoke('remove_repo', { path: repo.path });
+      rows.delete(repo.path);
+    }));
+    node.append(el('summary'), el('div', 'more'), remove);
     rows.set(repo.path, node);
   }
   const [summary, body] = node.children;
@@ -128,5 +135,51 @@ async function update() {
   if (id === latest) render(state);
 }
 
+async function attempt(action) {
+  $('error').hidden = true;
+  try {
+    await action();
+  } catch (e) {
+    $('error').textContent = `처리하지 못함. ${e}`;
+    $('error').hidden = false;
+  }
+}
+
+const checkedPaths = () => [...$('candidates').querySelectorAll('input:checked:enabled')].map((i) => i.value);
+const syncConfirm = () => { $('confirm').disabled = checkedPaths().length === 0; };
+
+function openPicker(folder, candidates) {
+  $('picker-folder').textContent = candidates.length ? folder : `${folder}: 저장소를 찾지 못함`;
+  $('candidates').replaceChildren(...candidates.map(({ path, registered }) => {
+    const label = el('label');
+    const input = el('input');
+    input.type = 'checkbox';
+    input.value = path;
+    input.checked = input.disabled = registered;
+    const name = path === folder ? repoName(path) : path.slice(folder.length).replace(/^[\\/]+/, '');
+    label.append(input, el('span', '', registered ? `${name} (등록됨)` : name));
+    return label;
+  }));
+  syncConfirm();
+  $('picker').returnValue = ''; // Esc로 닫으면 이전 값이 남는다
+  $('picker').showModal();
+}
+
+$('add').addEventListener('click', () => attempt(async () => {
+  $('add').disabled = true;
+  try {
+    const folder = await invoke('pick_folder');
+    if (!folder) return;
+    $('add').textContent = '저장소 찾는 중';
+    openPicker(folder, await invoke('find_repos', { folder }));
+  } finally {
+    $('add').textContent = '+ 폴더 추가';
+    $('add').disabled = false;
+  }
+}));
+$('candidates').addEventListener('change', syncConfirm);
+$('picker').addEventListener('close', () => {
+  if ($('picker').returnValue === 'add') attempt(() => invoke('add_repos', { paths: checkedPaths() }));
+});
 $('refresh').addEventListener('click', () => invoke('refresh'));
 listen('changed', update).then(() => invoke('refresh')).then(update);
