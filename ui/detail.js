@@ -79,7 +79,7 @@ function row(repo) {
     }));
     const check = el('button', 'check');
     check.type = 'button';
-    check.setAttribute('aria-label', `${repoName(repo.path)} 새로고침`);
+    check.append($('refresh').querySelector('svg').cloneNode(true));
     check.addEventListener('click', (e) => {
       e.preventDefault(); // 행이 펼쳐지거나 접히지 않게 한다
       invoke('refresh_repo', { path: repo.path });
@@ -92,7 +92,8 @@ function row(repo) {
   const [summary, body] = node.children;
   const [info, check] = summary.children;
   // disabled로 바꾸면 키보드 초점을 잃으므로 표시만 바꾼다. 중복 요청은 Rust에서 무시한다.
-  check.textContent = repo.checking ? '확인 중' : '새로고침';
+  check.title = repo.checking ? '확인 중' : '새로고침';
+  check.setAttribute('aria-label', `${repoName(repo.path)} ${check.title}`);
   check.setAttribute('aria-disabled', repo.checking);
   const status = repo.result?.status;
   const box = el('span', 'badges');

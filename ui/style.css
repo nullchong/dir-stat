@@ -29,9 +29,16 @@ summary { display: flex; align-items: center; gap: 10px; padding: 9px 16px; curs
 summary:hover { background: var(--hover); }
 summary:focus-visible { outline-offset: -2px; }
 .dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--line); }
+#refresh { display: grid; padding: 5px; }
 .info { display: contents; }
-.check { flex: none; padding: 1px 8px; font-size: 12px; }
-.check[aria-disabled="true"] { opacity: .5; cursor: default; }
+/* 자리는 유지해 행에 마우스를 올려도 배지가 움직이지 않게 한다. */
+.check { flex: none; display: grid; padding: 2px; opacity: 0; }
+summary:hover .check, .check:focus-visible, summary:focus-visible .check, .check[aria-disabled="true"] { opacity: 1; }
+@media (hover: none) { .check { opacity: 1; } }
+.check[aria-disabled="true"] { cursor: default; }
+.check[aria-disabled="true"] svg { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { .check svg { animation: none !important; } }
 .name { font-weight: 600; }
 .name, .branch { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .branch { color: var(--muted); }
