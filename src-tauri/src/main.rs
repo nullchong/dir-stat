@@ -13,9 +13,12 @@ use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, LogicalSize, Manager};
+use tauri::menu::{Menu, MenuItem};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewWindow, WindowEvent};
 
 const WORKERS: usize = 4;
+/// 위젯 창의 한 변 (논리 픽셀)
+const WIDGET_SIZE: f64 = 56.0;
 
 /// 화면에 전달하는 전체 상태
 #[derive(Default, Serialize)]
@@ -25,6 +28,9 @@ struct State {
     /// 진행 중인 검사가 끝나면 한 번 더 검사한다.
     #[serde(skip)]
     again: bool,
+    /// 첫 검사가 끝났는지 여부
+    #[serde(skip)]
+    scanned: bool,
     git_missing: bool,
     config_error: Option<String>,
     repos: Vec<Repo>,
@@ -60,8 +66,29 @@ impl State {
 
     /// 한 번 더 검사해야 하면 true
     fn finish(&mut self) -> bool {
+        self.scanned = true;
         self.running = std::mem::take(&mut self.again);
         self.running
+    }
+
+    /// 위젯 점. 우선순위는 빨강, 회색, 파랑, 점 없음(Clean) 순서
+    fn dot(&self) -> git::Level {
+        let any = |level| {
+            self.repos.iter().any(|r| r.result.as_ref().is_some_and(|c| c.level == level))
+        };
+        let unknown = !self.scanned
+            || self.git_missing
+            || self.config_error.is_some()
+            || self.repos.iter().any(|r| r.result.is_none());
+        if any(git::Level::Action) {
+            git::Level::Action
+        } else if unknown || any(git::Level::Failed) {
+            git::Level::Failed
+        } else if any(git::Level::Pull) {
+            git::Level::Pull
+        } else {
+            git::Level::Clean
+        }
     }
 
     /// 목록을 설정에 맞춘다. 새 결과가 나올 때까지 직전 결과를 유지한다.
@@ -81,12 +108,94 @@ type Shared = Mutex<State>;
 
 #[tauri::command]
 fn get_state(state: tauri::State<Shared>) -> serde_json::Value {
-    serde_json::to_value(&*state.lock().unwrap()).expect("state is serializable")
+    let state = state.lock().unwrap();
+    let mut value = serde_json::to_value(&*state).expect("state is serializable");
+    value["dot"] = serde_json::json!(state.dot());
+    value
 }
 
 #[tauri::command]
 fn refresh(app: AppHandle) {
     request_scan(&app, true);
+}
+
+#[tauri::command]
+fn open_detail(app: AppHandle) {
+    show_detail(&app);
+}
+
+/// async인 이유: 메뉴가 닫힐 때까지 기다리므로 WebView의 IPC 처리 안에서 열지 않는다.
+#[tauri::command(async)]
+fn widget_menu(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+    let show = || -> tauri::Result<()> {
+        let item = |id, text| MenuItem::with_id(&app, id, text, true, None::<&str>);
+        let menu = Menu::with_items(
+            &app,
+            &[&item("refresh", "새로고침")?, &item("settings", "설정")?, &item("quit", "종료")?],
+        )?;
+        window.popup_menu(&menu)
+    };
+    show().map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn save_position(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+    let PhysicalPosition { x, y } = window.outer_position().map_err(|e| e.to_string())?;
+    edit_config(&app, |config| config.widget_position = Some(config::Position { x, y }))
+}
+
+fn show_detail(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("detail") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+    request_scan(app, true);
+}
+
+/// 저장된 위치로 옮긴다. 저장된 위치가 없거나 설정을 읽을 수 없으면 Windows가 정한 위치를 쓴다.
+fn restore_position(app: &AppHandle, widget: &WebviewWindow) -> tauri::Result<()> {
+    let config = config_file(app).and_then(|file| config::load(&file)).unwrap_or_default();
+    if let Some(saved) = config.widget_position {
+        let screens: Vec<Screen> = widget
+            .available_monitors()?
+            .iter()
+            .map(|m| Screen {
+                x: m.position().x,
+                y: m.position().y,
+                width: m.size().width as i32,
+                height: m.size().height as i32,
+                widget: (WIDGET_SIZE * m.scale_factor()).ceil() as i32,
+            })
+            .collect();
+        let config::Position { x, y } = fit(saved, &screens);
+        widget.set_position(PhysicalPosition::new(x, y))?;
+    }
+    Ok(())
+}
+
+struct Screen {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    /// 이 모니터 배율에서의 위젯 한 변
+    widget: i32,
+}
+
+/// 위젯 전체가 한 모니터 안에 들어오는 가장 가까운 위치
+fn fit(saved: config::Position, screens: &[Screen]) -> config::Position {
+    screens
+        .iter()
+        .map(|s| config::Position {
+            x: saved.x.min(s.x + s.width - s.widget).max(s.x),
+            y: saved.y.min(s.y + s.height - s.widget).max(s.y),
+        })
+        .min_by_key(|p| {
+            let (dx, dy) = (p.x as i128 - saved.x as i128, p.y as i128 - saved.y as i128);
+            dx * dx + dy * dy
+        })
+        .unwrap_or(saved)
 }
 
 #[derive(Serialize)]
@@ -119,10 +228,10 @@ fn add_repos(app: AppHandle, mut paths: Vec<String>) -> Result<(), String> {
     // 느린 드라이브에서 화면이 멈추지 않도록 경로 비교는 잠금 밖에서 한다.
     let mut known = known_keys(&app)?;
     paths.retain(|path| known.insert(discover::key(Path::new(path))));
-    edit_repos(&app, |repos| {
+    edit_config(&app, |config| {
         for path in paths {
-            if !repos.iter().any(|r| r.path == path) {
-                repos.push(config::Repository { path, rest: Default::default() });
+            if !config.repositories.iter().any(|r| r.path == path) {
+                config.repositories.push(config::Repository { path, rest: Default::default() });
             }
         }
     })?;
@@ -133,7 +242,7 @@ fn add_repos(app: AppHandle, mut paths: Vec<String>) -> Result<(), String> {
 /// 목록에서만 제거한다. 실제 폴더는 건드리지 않는다.
 #[tauri::command(async)]
 fn remove_repo(app: AppHandle, path: String) -> Result<(), String> {
-    edit_repos(&app, |repos| repos.retain(|r| r.path != path))
+    edit_config(&app, |config| config.repositories.retain(|r| r.path != path))
 }
 
 fn known_keys(app: &AppHandle) -> Result<HashSet<PathBuf>, String> {
@@ -142,16 +251,13 @@ fn known_keys(app: &AppHandle) -> Result<HashSet<PathBuf>, String> {
 }
 
 /// 상태 잠금을 잡은 채 읽고 저장하므로 동시 수정이나 검사 시작과 섞이지 않는다.
-fn edit_repos(
-    app: &AppHandle,
-    edit: impl FnOnce(&mut Vec<config::Repository>),
-) -> Result<(), String> {
+fn edit_config(app: &AppHandle, edit: impl FnOnce(&mut config::Config)) -> Result<(), String> {
     let file = config_file(app)?;
     {
         let shared = app.state::<Shared>();
         let mut state = shared.lock().unwrap();
         let mut config = config::load(&file)?;
-        edit(&mut config.repositories);
+        edit(&mut config);
         config::save(&file, &config)?;
         state.set_repos(config.repositories);
     }
@@ -241,19 +347,44 @@ fn config_file(app: &AppHandle) -> Result<PathBuf, String> {
 
 fn main() {
     tauri::Builder::default()
+        // 다른 플러그인보다 먼저 등록해야 두 번째 실행이 바로 끝난다.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| show_detail(app)))
         .manage(Shared::default())
         .invoke_handler(tauri::generate_handler![
             get_state,
             refresh,
+            open_detail,
+            widget_menu,
+            save_position,
             pick_folder,
             find_repos,
             add_repos,
             remove_repo
         ])
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "refresh" => request_scan(app, true),
+            // 설정 화면은 M5에서 추가한다. 그전까지는 저장소를 관리하는 상세 창을 연다.
+            "settings" => show_detail(app),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "detail" {
+                    api.prevent_close();
+                    let _ = window.hide();
+                } else {
+                    // 위젯이 없으면 앱을 끌 방법이 없으므로 함께 종료한다.
+                    window.app_handle().exit(0);
+                }
+            }
+        })
         .setup(|app| {
             // Windows widens small windows to its default minimum on creation, so set the size again.
             let widget = app.get_webview_window("widget").expect("widget window");
-            widget.set_size(LogicalSize::new(56.0, 56.0))?;
+            restore_position(app.handle(), &widget)?;
+            widget.set_size(LogicalSize::new(WIDGET_SIZE, WIDGET_SIZE))?;
+            request_scan(app.handle(), true);
             Ok(())
         })
         .run(tauri::generate_context!())
@@ -277,6 +408,56 @@ mod tests {
         assert!(state.finish()); // 한 번 더
         assert!(!state.finish());
         assert!(state.request(false)); // 다시 시작 가능
+    }
+
+    #[test]
+    fn dot_follows_priority() {
+        use git::{Level, Level::*};
+        let state = |levels: &[Option<Level>]| State {
+            scanned: true,
+            repos: levels
+                .iter()
+                .map(|level| Repo {
+                    path: String::new(),
+                    result: level.map(|level| Checked {
+                        at: 0,
+                        level,
+                        unpushed: 0,
+                        behind: 0,
+                        status: Default::default(),
+                    }),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        assert_eq!(state(&[Some(Clean), Some(Pull), Some(Failed), Some(Action)]).dot(), Action);
+        assert_eq!(state(&[None, Some(Action)]).dot(), Action);
+        assert_eq!(state(&[Some(Clean), Some(Pull), Some(Failed)]).dot(), Failed);
+        assert_eq!(state(&[Some(Pull), None]).dot(), Failed);
+        assert_eq!(state(&[Some(Clean), Some(Pull)]).dot(), Pull);
+        assert_eq!(state(&[Some(Clean)]).dot(), Clean);
+        assert_eq!(state(&[]).dot(), Clean);
+        assert_eq!(State::default().dot(), Failed); // 첫 검사 전
+        assert_eq!(State { git_missing: true, ..state(&[]) }.dot(), Failed);
+        assert_eq!(State { config_error: Some(String::new()), ..state(&[]) }.dot(), Failed);
+    }
+
+    #[test]
+    fn position_is_moved_inside_nearest_screen() {
+        let screens = [
+            Screen { x: 0, y: 0, width: 1920, height: 1080, widget: 56 },
+            Screen { x: -2560, y: 0, width: 2560, height: 1440, widget: 84 },
+        ];
+        let at = |x, y| {
+            let p = fit(config::Position { x, y }, &screens);
+            (p.x, p.y)
+        };
+        assert_eq!(at(1600, 80), (1600, 80));
+        assert_eq!(at(-300, 1300), (-300, 1300)); // 왼쪽 모니터의 음수 좌표
+        assert_eq!(at(1900, 1070), (1864, 1024)); // 일부만 밖
+        assert_eq!(at(4000, 200), (1864, 200)); // 분리된 모니터
+        assert_eq!(at(i32::MIN, i32::MAX), (-2560, 1356));
+        assert_eq!(fit(config::Position { x: 5, y: 6 }, &[]), config::Position { x: 5, y: 6 });
     }
 
     #[test]

@@ -1,12 +1,24 @@
 <!doctype html>
 <html lang="ko">
-<meta charset="utf-8">
-<title>Git 작업 상태</title>
-<style>
-  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
-  body { display: grid; place-items: center; }
-  #widget { width: 44px; height: 44px; border-radius: 12px; background: #24292f; display: grid; place-items: center; cursor: move; }
-  #dot { width: 16px; height: 16px; border-radius: 50%; background: #f0443a; pointer-events: none; }
-</style>
-<div id="widget" data-tauri-drag-region title="시제품"><div id="dot"></div></div>
+<head>
+  <meta charset="utf-8">
+  <title>Git 작업 상태</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+    body { display: grid; place-items: center; }
+    #widget { position: relative; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 12px; background: #24292f; display: grid; place-items: center; cursor: pointer; user-select: none; }
+    #widget:focus-visible { outline: 2px solid #6ea8fe; outline-offset: 1px; }
+    #dot { width: 16px; height: 16px; border-radius: 50%; }
+    .action #dot { background: #f0443a; }
+    .failed #dot { background: #9aa0a6; }
+    .pull #dot { background: #4c8dff; }
+    .running::after { content: ""; position: absolute; inset: 8px; border: 2px solid transparent; border-top-color: #e6edf3; border-radius: 50%; animation: spin 1s linear infinite; }
+    @keyframes spin { to { transform: rotate(1turn); } }
+    @media (prefers-reduced-motion: reduce) { .running::after { animation: none; } }
+  </style>
+  <script src="widget.js" defer></script>
+</head>
+<body>
+  <button id="widget" class="failed" type="button" aria-label="Git 작업 상태"><span id="dot"></span></button>
+</body>
 </html>

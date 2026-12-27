@@ -53,12 +53,12 @@ dir-stat/
 │  ├─ capabilities/           창별 권한 (widget.json, detail.json)
 │  ├─ icons/icon.ico          앱 아이콘
 │  └─ src/
-│     ├─ main.rs              앱 진입점, 화면 명령, 동시 검사와 재검사 예약
+│     ├─ main.rs              앱 진입점, 화면 명령, 동시 검사, 위젯 점과 메뉴 및 위치
 │     ├─ git.rs               Git 실행, 저장소 상태 판정, 테스트
 │     ├─ discover.rs          하위 저장소 탐색, 경로 비교
 │     └─ config.rs            설정 JSON 읽기와 저장
 └─ ui/
-   ├─ widget.html             위젯 화면 (현재 빨간 점 고정 시제품)
+   ├─ widget.html, widget.js  위젯 화면, 클릭과 드래그 구분
    ├─ detail.html, detail.js  상세 창, 폴더 등록 화면
    └─ style.css               상세 창 스타일
 ```

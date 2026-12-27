@@ -182,4 +182,4 @@ $('picker').addEventListener('close', () => {
   if ($('picker').returnValue === 'add') attempt(() => invoke('add_repos', { paths: checkedPaths() }));
 });
 $('refresh').addEventListener('click', () => invoke('refresh'));
-listen('changed', update).then(() => invoke('refresh')).then(update);
+listen('changed', update).then(update);

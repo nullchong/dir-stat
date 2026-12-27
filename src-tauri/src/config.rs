@@ -9,12 +9,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 #[derive(Debug, Default, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Config {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub widget_position: Option<Position>,
     pub repositories: Vec<Repository>,
     /// 이 버전이 모르는 항목도 저장할 때 잃지 않는다.
     #[serde(flatten)]
     pub rest: Map<String, Value>,
+}
+
+/// 화면 전체 기준의 물리 픽셀 좌표
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+pub struct Position {
+    pub x: i32,
+    pub y: i32,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -89,6 +98,7 @@ mod tests {
         let mut config = load(&file).unwrap();
         assert_eq!(config.repositories.len(), 1);
         config.repositories.push(Repository { path: "C:\\나".into(), rest: Map::new() });
+        config.widget_position = Some(Position { x: -300, y: 80 });
         save(&file, &config).unwrap();
 
         let saved: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
@@ -98,6 +108,7 @@ mod tests {
             saved,
             serde_json::json!({
                 "intervalMinutes": 5,
+                "widgetPosition": { "x": -300, "y": 80 },
                 "repositories": [{ "path": "C:\\가", "x": 1 }, { "path": "C:\\나" }]
             })
         );

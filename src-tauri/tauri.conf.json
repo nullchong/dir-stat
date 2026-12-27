@@ -28,6 +28,7 @@
         "label": "detail",
         "title": "Git 작업 상태",
         "url": "detail.html",
+        "visible": false,
         "width": 640,
         "height": 480,
         "minWidth": 420,
